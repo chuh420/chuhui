@@ -13,11 +13,12 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{Capability, SeatHandler, SeatState, pointer::cursor_shape::CursorShapeManager},
     shell::{
+        WaylandSurface,
         wlr_layer::{LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
         xdg::{
-            XdgPositioner, XdgShell,
+            XdgPositioner, XdgShell, XdgSurface,
             popup::{Popup, PopupConfigure, PopupHandler},
-            window::{Window, WindowConfigure, WindowHandler},
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
     shm::{Shm, ShmHandler},
@@ -45,7 +46,9 @@ pub use calloop_wayland_source::WaylandSource;
 pub use geometry::{Damage, Rect};
 pub use keyboard::{KeyEvent, KeyRepeat, Modifiers, keys};
 pub use pointer::{CursorShape, MouseButton, PointerEvent, PointerKind};
-pub use surface::{Edges, InputRegion, KeyboardMode, Layer, LayerConfig, PopupPlacement};
+pub use surface::{
+    Edges, InputRegion, KeyboardMode, Layer, LayerConfig, PopupPlacement, WindowConfig,
+};
 
 use surface::{Role, Surface};
 
@@ -73,6 +76,7 @@ pub enum Event {
         height: u32,
     },
     Closed(SurfaceId),
+    CloseRequested(SurfaceId),
     Frame(SurfaceId),
     Pointer(PointerEvent),
     Key(KeyEvent),
@@ -247,13 +251,38 @@ impl Platform {
         id
     }
 
+    pub fn create_window(&mut self, config: &WindowConfig) -> SurfaceId {
+        let id = SurfaceId(self.next_surface);
+        self.next_surface += 1;
+        let wl_surface = self.compositor.create_surface(&self.qh);
+        let window =
+            self.xdg_shell
+                .create_window(wl_surface, WindowDecorations::RequestServer, &self.qh);
+        window.set_title(config.title.clone());
+        window.set_app_id(config.app_id.clone());
+        if config.min_width > 0 && config.min_height > 0 {
+            window.set_min_size(Some((config.min_width, config.min_height)));
+        }
+        window.commit();
+        self.surfaces
+            .insert(id, Surface::new_window(window, config));
+        id
+    }
+
+    pub fn set_window_title(&mut self, id: SurfaceId, title: &str) {
+        if let Some(Role::Window(window)) = self.surfaces.get(&id).map(Surface::role) {
+            window.set_title(title.to_string());
+        }
+    }
+
     pub fn create_popup(
         &mut self,
         parent: SurfaceId,
         placement: &PopupPlacement,
     ) -> Option<SurfaceId> {
-        let parent_layer = match self.surfaces.get(&parent)?.role() {
-            Role::Layer(layer) => layer.clone(),
+        let (parent_layer, parent_window) = match self.surfaces.get(&parent)?.role() {
+            Role::Layer(layer) => (Some(layer.clone()), None),
+            Role::Window(window) => (None, Some(window.xdg_surface().clone())),
             Role::Popup(_) | Role::Subsurface(_) => return None,
         };
         let positioner = match XdgPositioner::new(&self.xdg_shell) {
@@ -280,15 +309,22 @@ impl Platform {
         );
         positioner.set_offset(0, 0);
         let wl_surface = self.compositor.create_surface(&self.qh);
-        let popup =
-            match Popup::from_surface(None, &positioner, &self.qh, wl_surface, &self.xdg_shell) {
-                Ok(popup) => popup,
-                Err(err) => {
-                    log::error!("popup: {err}");
-                    return None;
-                }
-            };
-        parent_layer.get_popup(popup.xdg_popup());
+        let popup = match Popup::from_surface(
+            parent_window.as_ref(),
+            &positioner,
+            &self.qh,
+            wl_surface,
+            &self.xdg_shell,
+        ) {
+            Ok(popup) => popup,
+            Err(err) => {
+                log::error!("popup: {err}");
+                return None;
+            }
+        };
+        if let Some(layer) = parent_layer {
+            layer.get_popup(popup.xdg_popup());
+        }
         popup.wl_surface().commit();
         let id = SurfaceId(self.next_surface);
         self.next_surface += 1;
@@ -510,6 +546,13 @@ impl Platform {
         self.surfaces
             .iter()
             .find(|(_, surface)| matches!(surface.role(), Role::Layer(own) if own == layer))
+            .map(|(id, _)| *id)
+    }
+
+    fn surface_by_window(&self, window: &Window) -> Option<SurfaceId> {
+        self.surfaces
+            .iter()
+            .find(|(_, surface)| matches!(surface.role(), Role::Window(own) if own == window))
             .map(|(id, _)| *id)
     }
 
@@ -786,16 +829,35 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_buffer::WlBuffer, Platform>
 }
 
 impl WindowHandler for Platform {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {}
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
+        if let Some(id) = self.surface_by_window(window) {
+            self.events.push(Event::CloseRequested(id));
+        }
+    }
 
     fn configure(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &Window,
-        _: WindowConfigure,
+        window: &Window,
+        configure: WindowConfigure,
         _: u32,
     ) {
+        let Some(id) = self.surface_by_window(window) else {
+            return;
+        };
+        if let Some(surface) = self.surfaces.get_mut(&id) {
+            let size = (
+                configure.new_size.0.map_or(0, |value| value.get()),
+                configure.new_size.1.map_or(0, |value| value.get()),
+            );
+            let (width, height) = surface.configure(size);
+            self.events.push(Event::Configure {
+                surface: id,
+                width,
+                height,
+            });
+        }
     }
 }
 

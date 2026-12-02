@@ -3,7 +3,7 @@ use smithay_client_toolkit::{
     shell::{
         WaylandSurface,
         wlr_layer::{self, Anchor, KeyboardInteractivity, LayerSurface},
-        xdg::popup::Popup,
+        xdg::{popup::Popup, window::Window},
     },
     shm::{
         Shm,
@@ -122,8 +122,19 @@ struct Slot {
 
 pub(crate) enum Role {
     Layer(LayerSurface),
+    Window(Window),
     Popup(Popup),
     Subsurface(wl_subsurface::WlSubsurface),
+}
+
+#[derive(Clone, Debug)]
+pub struct WindowConfig {
+    pub title: String,
+    pub app_id: String,
+    pub width: u32,
+    pub height: u32,
+    pub min_width: u32,
+    pub min_height: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +194,23 @@ impl Surface {
         Self {
             wl: layer.wl_surface().clone(),
             role: Role::Layer(layer),
+            requested: (config.width, config.height),
+            size: None,
+            pool: None,
+            slots: Vec::new(),
+            slot_size: (0, 0),
+            full_damage: true,
+            frame_pending: false,
+            has_content: false,
+            rgba: false,
+            viewport: None,
+        }
+    }
+
+    pub(crate) fn new_window(window: Window, config: &WindowConfig) -> Self {
+        Self {
+            wl: window.wl_surface().clone(),
+            role: Role::Window(window),
             requested: (config.width, config.height),
             size: None,
             pool: None,
