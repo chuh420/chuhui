@@ -28,7 +28,32 @@ impl Easing {
     pub const ACCELERATE: Easing = Easing::Bezier(0.3, 0.0, 0.8, 0.15);
 
     pub fn value(self, t: f64) -> f64 {
-        let t = t.clamp(0.0, 1.0);
+        let motion = crate::look::look().motion;
+        let mut t = t.clamp(0.0, 1.0);
+        if motion.steps > 0 && t < 1.0 {
+            let steps = motion.steps as f64;
+            t = (t * steps).floor() / steps;
+        }
+        if motion.overshoot {
+            self.raw(t)
+        } else {
+            self.calm().raw(t)
+        }
+    }
+
+    fn calm(self) -> Easing {
+        match self {
+            Easing::OutBack(_) => Easing::OutCubic,
+            Easing::Bezier(_, y1, _, y2)
+                if !(0.0..=1.0).contains(&y1) || !(0.0..=1.0).contains(&y2) =>
+            {
+                Easing::STANDARD
+            }
+            other => other,
+        }
+    }
+
+    fn raw(self, t: f64) -> f64 {
         match self {
             Easing::Linear => t,
             Easing::InQuad => t * t,
@@ -194,7 +219,7 @@ impl<T: Lerp> Tween<T> {
         if !self.running {
             return false;
         }
-        let t = ((now - self.start) / self.duration).clamp(0.0, 1.0);
+        let t = ((now - self.start) / crate::look::duration(self.duration)).clamp(0.0, 1.0);
         self.value = T::lerp(self.from, self.to, self.easing.value(t));
         if t >= 1.0 {
             self.value = self.to;
@@ -204,7 +229,7 @@ impl<T: Lerp> Tween<T> {
     }
 
     pub fn end_time(&self) -> Millis {
-        self.start + self.duration
+        self.start + crate::look::duration(self.duration)
     }
 
     pub fn stop(&mut self) {
@@ -400,6 +425,7 @@ impl Sequence {
                     duration,
                     easing,
                 } => {
+                    let duration = crate::look::duration(duration);
                     let end = self.step_start + duration;
                     if now < end && duration > 0.0 {
                         let t = (now - self.step_start) / duration;
@@ -410,7 +436,7 @@ impl Sequence {
                     self.advance(end);
                 }
                 Step::Pause(duration) => {
-                    let end = self.step_start + duration;
+                    let end = self.step_start + crate::look::duration(duration);
                     if now < end {
                         return true;
                     }

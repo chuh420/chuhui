@@ -4,6 +4,7 @@ mod color;
 pub mod image;
 pub mod input;
 pub mod layout;
+pub mod look;
 mod render;
 pub mod rich;
 mod shadow;
@@ -14,6 +15,7 @@ pub mod widgets;
 
 pub use color::Color;
 pub use image::render_svg_into;
+pub use look::{Look, Motion, ShadowStyle, look, set_look};
 pub use render::{Canvas, corner, corners, rounded_rect, set_corners};
 pub use resvg::usvg::Tree as SvgTree;
 pub use text::{Span, TextEngine, TextMetrics, TextSpec, Weight};

@@ -155,7 +155,12 @@ impl TextEngine {
     }
 
     fn shape(&mut self, spec: &TextSpec, scale: f32, elide: Option<f32>) -> Buffer {
-        let max_size = spec.spans.iter().map(|span| span.size).fold(1.0, f32::max) * scale;
+        let max_size = spec
+            .spans
+            .iter()
+            .map(|span| crate::look::text_size(span.size))
+            .fold(1.0, f32::max)
+            * scale;
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(max_size, max_size));
         if let Some(width) = spec.wrap_width {
             buffer.set_wrap(Wrap::WordOrGlyph);
@@ -173,7 +178,7 @@ impl TextEngine {
         let default_family = spec.spans.first().map_or("", |span| span.family.as_str());
         let default = Attrs::new().family(Family::Name(default_family));
         let spans = spec.spans.iter().enumerate().map(|(index, span)| {
-            let size = span.size * scale;
+            let size = crate::look::text_size(span.size) * scale;
             let mut attrs = Attrs::new()
                 .family(Family::Name(&span.family))
                 .weight(span.weight.fontdb())
@@ -290,13 +295,19 @@ impl TextEngine {
             self.swash.image_cache.clear();
         }
         let line_height = ((ascent + descent) / scale).ceil() * scale;
-        let max_size = spec.spans.iter().map(|span| span.size).fold(1.0, f32::max) * scale;
+        let max_size = spec
+            .spans
+            .iter()
+            .map(|span| crate::look::text_size(span.size))
+            .fold(1.0, f32::max)
+            * scale;
         let pad = (max_size * 0.4).ceil() as i32 + 2;
         let pw = width.ceil() as i32 + pad * 2;
         let ph = (line_height * lines as f32).ceil() as i32 + pad * 2;
         let size = IntSize::from_wh(pw.max(1) as u32, ph.max(1) as u32)?;
         let mut pixmap = Pixmap::new(size.width(), size.height())?;
         let base = spec.color.to_rgba8();
+        let crisp = !crate::look::look().antialias;
         let stride = size.width() as i32;
         let data = pixmap.data_mut();
         let mut previous_line = None;
@@ -319,7 +330,8 @@ impl TextEngine {
                     rgba
                 });
                 if span.is_some_and(|span| span.underline) {
-                    let size = span.map_or(max_size, |span| span.size * scale);
+                    let size =
+                        span.map_or(max_size, |span| crate::look::text_size(span.size) * scale);
                     let thickness = (size / 14.0).max(1.0).round() as i32;
                     let y0 = (baseline + size * 0.1).round() as i32;
                     let x0 = (origin + glyph.x).floor() as i32;
@@ -352,12 +364,12 @@ impl TextEngine {
                         }
                         let src = match image.content {
                             SwashContent::Mask => {
-                                let coverage = image.data[(gy * gw + gx) as usize];
+                                let coverage = sharpen(image.data[(gy * gw + gx) as usize], crisp);
                                 [color[0], color[1], color[2], mul(coverage, color[3])]
                             }
                             SwashContent::SubpixelMask => {
                                 let i = ((gy * gw + gx) * 4) as usize;
-                                let coverage = image.data[i + 1];
+                                let coverage = sharpen(image.data[i + 1], crisp);
                                 [color[0], color[1], color[2], mul(coverage, color[3])]
                             }
                             SwashContent::Color => {
@@ -397,6 +409,16 @@ fn hanging_space(run: &cosmic_text::LayoutRun<'_>, previous_line: Option<usize>)
         shift += glyph.w;
     }
     shift
+}
+
+fn sharpen(coverage: u8, crisp: bool) -> u8 {
+    if !crisp {
+        coverage
+    } else if coverage >= 96 {
+        255
+    } else {
+        0
+    }
 }
 
 fn mul(a: u8, b: u8) -> u8 {

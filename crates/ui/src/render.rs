@@ -13,26 +13,25 @@ use crate::{
 
 const MARGIN: i32 = 40;
 const FLAT: f32 = 1.0 / 4096.0;
-const CORNER_FLOOR: f32 = 4.0;
-
-static CORNERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(f32::to_bits(1.0));
 
 pub fn set_corners(factor: f32) {
-    CORNERS.store(
-        factor.clamp(0.0, 1.0).to_bits(),
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    crate::look::set_look(crate::look::Look {
+        corners: factor,
+        ..crate::look::look()
+    });
 }
 
 pub fn corners() -> f32 {
-    f32::from_bits(CORNERS.load(std::sync::atomic::Ordering::Relaxed))
+    crate::look::look().corners
 }
 
 pub fn corner(radius: f32) -> f32 {
-    if radius <= CORNER_FLOOR {
+    let look = crate::look::look();
+    let floor = look.corner_floor;
+    if radius <= floor {
         return radius;
     }
-    CORNER_FLOOR + (radius - CORNER_FLOOR) * corners()
+    floor + (radius - floor) * look.corners
 }
 
 pub struct Canvas {
@@ -65,6 +64,11 @@ impl Canvas {
     }
 
     pub fn render(&mut self, tree: &mut Tree, engine: &mut TextEngine, damage: &Damage) {
+        let pixel = crate::look::look().pixel;
+        if pixel > 1 {
+            self.render_pixel(tree, engine, damage, pixel as i32);
+            return;
+        }
         let full = Rect::new(0, 0, self.width() as i32, self.height() as i32);
         let clip = damage.bounds().intersect(&full);
         if clip.is_empty() {
@@ -121,6 +125,70 @@ impl Canvas {
             let at = (clip.y as usize + y) * stride + clip.x as usize * 4;
             let from = (dy + y) * source_stride + dx * 4;
             target[at..at + row].copy_from_slice(&source[from..from + row]);
+        }
+        self.scratch = scratch.take();
+    }
+}
+
+impl Canvas {
+    fn render_pixel(&mut self, tree: &mut Tree, engine: &mut TextEngine, damage: &Damage, k: i32) {
+        let (width, height) = (self.width() as i32, self.height() as i32);
+        let clip = damage.bounds().intersect(&Rect::new(0, 0, width, height));
+        if clip.is_empty() {
+            return;
+        }
+        let low_full = Rect::new(0, 0, (width + k - 1) / k, (height + k - 1) / k);
+        let (lx0, ly0) = (clip.x / k, clip.y / k);
+        let lx1 = (clip.x + clip.width + k - 1) / k;
+        let ly1 = (clip.y + clip.height + k - 1) / k;
+        let margin = (MARGIN + k - 1) / k;
+        let area = Rect::new(
+            lx0 - margin,
+            ly0 - margin,
+            lx1 - lx0 + margin * 2,
+            ly1 - ly0 + margin * 2,
+        )
+        .intersect(&low_full);
+        if area.is_empty() {
+            return;
+        }
+        let mut data = std::mem::take(&mut self.scratch);
+        data.clear();
+        data.resize(area.width as usize * area.height as usize * 4, 0);
+        let Some(mut scratch) = tiny_skia::IntSize::from_wh(area.width as u32, area.height as u32)
+            .and_then(|size| Pixmap::from_vec(data, size))
+        else {
+            return;
+        };
+        let local = Rect::new(0, 0, area.width, area.height);
+        let mut ctx = Context {
+            pixmap: &mut scratch,
+            engine,
+            full: local,
+            masks: Vec::new(),
+            pool: &mut self.pool,
+            shadows: &mut self.shadows,
+        };
+        let inverse = 1.0 / k as f32;
+        let origin =
+            Transform::from_translate(-area.x as f32, -area.y as f32).pre_scale(inverse, inverse);
+        ctx.node(tree, tree.root(), origin, 1.0, local);
+        ctx.release();
+        let stride = width as usize * 4;
+        let source_stride = area.width as usize * 4;
+        let source = scratch.data();
+        let target = self.pixmap.data_mut();
+        let x_start = (lx0 * k).max(0);
+        let x_end = (lx1 * k).min(width);
+        for y in (ly0 * k).max(0)..(ly1 * k).min(height) {
+            let sy = (y / k - area.y) as usize;
+            let row = &source[sy * source_stride..(sy + 1) * source_stride];
+            let line = &mut target[y as usize * stride..(y as usize + 1) * stride];
+            for x in x_start..x_end {
+                let sx = (x / k - area.x) as usize * 4;
+                let at = x as usize * 4;
+                line[at..at + 4].copy_from_slice(&row[sx..sx + 4]);
+            }
         }
         self.scratch = scratch.take();
     }
@@ -382,7 +450,12 @@ fn draw_ripple(
     let Some(mut mask) = blank_mask(pool, pixmap.width(), pixmap.height()) else {
         return;
     };
-    mask.fill_path(&shape, FillRule::Winding, true, transform);
+    mask.fill_path(
+        &shape,
+        FillRule::Winding,
+        crate::look::look().antialias,
+        transform,
+    );
     if let Some(path) = clip.and_then(to_skia_rect).map(PathBuilder::from_rect) {
         mask.intersect_path(&path, FillRule::Winding, false, Transform::identity());
     }
@@ -452,7 +525,7 @@ fn draw_arc(
         if let Some(path) = arc_path(cx, cy, radius, arc.start, sweep) {
             let mut paint = SkPaint::default();
             paint.set_color(color.to_skia(opacity));
-            paint.anti_alias = true;
+            paint.anti_alias = crate::look::look().antialias;
             pixmap.stroke_path(&path, &paint, &stroke, transform, mask);
         }
     };
@@ -483,7 +556,7 @@ fn draw_path(
     {
         let mut paint = SkPaint::default();
         paint.set_color(path.stroke.to_skia(opacity));
-        paint.anti_alias = true;
+        paint.anti_alias = crate::look::look().antialias;
         let stroke = tiny_skia::Stroke {
             width: path.width,
             line_join: tiny_skia::LineJoin::Round,
@@ -559,6 +632,28 @@ fn draw_image(
     pixmap.draw_pixmap(0, 0, source.as_ref(), &paint, matrix, mask);
 }
 
+fn snap_rect(transform: Transform, width: f32, height: f32) -> Option<(Transform, f32, f32, f32)> {
+    if transform.kx != 0.0 || transform.ky != 0.0 || transform.sx <= 0.0 || transform.sy <= 0.0 {
+        return None;
+    }
+    let x0 = transform.tx.round();
+    let y0 = transform.ty.round();
+    let mut x1 = (transform.tx + width * transform.sx).round();
+    let mut y1 = (transform.ty + height * transform.sy).round();
+    if width > 0.0 && x1 <= x0 {
+        x1 = x0 + 1.0;
+    }
+    if height > 0.0 && y1 <= y0 {
+        y1 = y0 + 1.0;
+    }
+    Some((
+        Transform::from_translate(x0, y0),
+        x1 - x0,
+        y1 - y0,
+        transform.sx,
+    ))
+}
+
 fn transform_scale(transform: Transform) -> f32 {
     (transform.sx * transform.sx + transform.ky * transform.ky).sqrt()
 }
@@ -618,7 +713,7 @@ fn fill(
     }
     let mut paint = SkPaint::default();
     paint.set_color(color.to_skia(opacity));
-    paint.anti_alias = true;
+    paint.anti_alias = crate::look::look().antialias;
     pixmap.fill_path(path, &paint, rule, transform, mask);
 }
 
@@ -688,18 +783,62 @@ fn draw_rect(
     opacity: f32,
     mask: Option<&Mask>,
 ) {
-    let rect = &RectPaint {
+    let look = crate::look::look();
+    let mut rect = RectPaint {
         radius: corner(rect.radius),
         ..*rect
     };
-    if let Some(shadow) = rect.shadow
-        && !shadows.draw(
-            pixmap, rect, shadow, width, height, transform, opacity, mask,
-        )
+    let (mut width, mut height, mut transform) = (width, height, transform);
+    if !look.antialias
+        && let Some((snapped, w, h, factor)) = snap_rect(transform, width, height)
     {
-        draw_shadow(
-            pixmap, rect, shadow, width, height, transform, opacity, mask,
-        );
+        transform = snapped;
+        width = w;
+        height = h;
+        rect.radius = (rect.radius * factor).round();
+        if rect.border_width > 0.0 {
+            rect.border_width = (rect.border_width * factor).round().max(1.0);
+        }
+        rect.shadow = rect.shadow.map(|shadow| crate::tree::Shadow {
+            blur: shadow.blur * factor,
+            offset: shadow.offset * factor,
+            ..shadow
+        });
+    }
+    let rect = &rect;
+    if let Some(shadow) = rect.shadow {
+        match look.shadow {
+            crate::look::ShadowStyle::Soft => {
+                if !shadows.draw(
+                    pixmap, rect, shadow, width, height, transform, opacity, mask,
+                ) {
+                    draw_shadow(
+                        pixmap, rect, shadow, width, height, transform, opacity, mask,
+                    );
+                }
+            }
+            crate::look::ShadowStyle::Hard { offset, alpha } => {
+                let factor = if look.antialias {
+                    1.0
+                } else {
+                    transform_scale(transform).max(0.01).recip() * crate::widgets::ui_scale()
+                        / look.pixel as f32
+                };
+                let shift = (offset * factor).round().max(1.0);
+                if let Some(path) = rounded_rect(shift, shift, width, height, rect.radius) {
+                    fill(
+                        pixmap,
+                        &path,
+                        shadow.color.with_alpha(alpha.clamp(0.0, 1.0)),
+                        opacity,
+                        FillRule::Winding,
+                        transform,
+                        mask,
+                    );
+                }
+            }
+            crate::look::ShadowStyle::None => {}
+        }
     }
     let border = rect.border_width.min(width / 2.0).min(height / 2.0);
     let has_border = border > 0.0 && !rect.border_color.is_transparent();
@@ -827,6 +966,39 @@ mod tests {
                 diffs.len(),
                 damage.bounds()
             );
+        }
+    }
+
+    #[test]
+    fn pixel_mode_paints_whole_blocks_and_partial_matches_full() {
+        crate::look::set_look(crate::look::Look {
+            pixel: 2,
+            antialias: false,
+            shadow: crate::look::ShadowStyle::Hard {
+                offset: 3.0,
+                alpha: 0.8,
+            },
+            ..crate::look::Look::default()
+        });
+        let mut engine = TextEngine::new::<&str>(&[]);
+        let (mut tree, content) = scene();
+        let mut partial = Canvas::new(500, 400).unwrap_or_else(|| unreachable!());
+        partial.render(&mut tree, &mut engine, &Damage::full(500, 400));
+        tree.collect_damage();
+        tree.set_pos(content, 0.0, -27.0);
+        let damage = tree.collect_damage();
+        partial.render(&mut tree, &mut engine, &damage);
+        let mut full = Canvas::new(500, 400).unwrap_or_else(|| unreachable!());
+        full.render(&mut tree, &mut engine, &Damage::full(500, 400));
+        crate::look::set_look(crate::look::Look::default());
+        assert!(partial.data() == full.data());
+        let data = full.data();
+        let pixel = |x: usize, y: usize| &data[(y * 500 + x) * 4..(y * 500 + x) * 4 + 4];
+        for y in (0..400).step_by(2) {
+            for x in (0..500).step_by(2) {
+                assert_eq!(pixel(x, y), pixel(x + 1, y));
+                assert_eq!(pixel(x, y), pixel(x, y + 1));
+            }
         }
     }
 }

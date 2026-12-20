@@ -55,7 +55,7 @@ impl Ripple {
 
     pub fn sync(&mut self, input: &Input) {
         let pressed = input.pressed(self.area);
-        if pressed && !self.was_pressed {
+        if pressed && !self.was_pressed && crate::look::look().ripple {
             self.pending = input.pointer();
         }
         self.was_pressed = pressed;

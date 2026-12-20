@@ -1,0 +1,136 @@
+use std::cell::Cell;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ShadowStyle {
+    Soft,
+    Hard { offset: f32, alpha: f32 },
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motion {
+    pub speed: f64,
+    pub overshoot: bool,
+    pub steps: u32,
+}
+
+impl Default for Motion {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            overshoot: true,
+            steps: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub corners: f32,
+    pub corner_floor: f32,
+    pub shadow: ShadowStyle,
+    pub ripple: bool,
+    pub motion: Motion,
+    pub antialias: bool,
+    pub pixel: u32,
+    pub text_grid: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            corners: 1.0,
+            corner_floor: 4.0,
+            shadow: ShadowStyle::Soft,
+            ripple: true,
+            motion: Motion::default(),
+            antialias: true,
+            pixel: 1,
+            text_grid: 0.0,
+        }
+    }
+}
+
+thread_local! {
+    static LOOK: Cell<Look> = Cell::new(Look::default());
+}
+
+pub fn look() -> Look {
+    LOOK.with(Cell::get)
+}
+
+pub fn set_look(look: Look) {
+    let look = Look {
+        corners: look.corners.clamp(0.0, 1.0),
+        corner_floor: look.corner_floor.max(0.0),
+        pixel: look.pixel.clamp(1, 8),
+        motion: Motion {
+            speed: if look.motion.speed > 0.0 {
+                look.motion.speed
+            } else {
+                1.0
+            },
+            ..look.motion
+        },
+        ..look
+    };
+    LOOK.with(|cell| cell.set(look));
+}
+
+pub fn duration(value: f64) -> f64 {
+    value * look().motion.speed
+}
+
+pub fn text_size(size: f32) -> f32 {
+    let look = look();
+    if look.text_grid <= 0.0 || size <= 0.0 {
+        return size;
+    }
+    let grid = look.text_grid * look.pixel as f32 / crate::widgets::ui_scale().max(0.01);
+    ((size / grid).round().max(1.0)) * grid
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_look_changes_nothing() {
+        set_look(Look::default());
+        assert_eq!(duration(220.0), 220.0);
+        assert_eq!(text_size(13.0), 13.0);
+    }
+
+    #[test]
+    fn text_grid_snaps_to_whole_cells() {
+        set_look(Look {
+            pixel: 2,
+            text_grid: 8.0,
+            ..Look::default()
+        });
+        crate::widgets::set_ui_scale(2.0);
+        assert_eq!(text_size(13.0), 16.0);
+        assert_eq!(text_size(5.0), 8.0);
+        assert_eq!(text_size(30.0), 32.0);
+        crate::widgets::set_ui_scale(1.22);
+        set_look(Look::default());
+    }
+
+    #[test]
+    fn set_look_clamps_values() {
+        set_look(Look {
+            corners: 3.0,
+            pixel: 0,
+            motion: Motion {
+                speed: 0.0,
+                ..Motion::default()
+            },
+            ..Look::default()
+        });
+        let look = look();
+        assert_eq!(look.corners, 1.0);
+        assert_eq!(look.pixel, 1);
+        assert_eq!(look.motion.speed, 1.0);
+        set_look(Look::default());
+    }
+}

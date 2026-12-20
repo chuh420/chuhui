@@ -140,7 +140,7 @@ impl TextPaint {
         self.spec
             .spans
             .iter()
-            .map(|span| span.size)
+            .map(|span| crate::look::text_size(span.size))
             .fold(0.0, f32::max)
             * 0.5
             + 2.0
