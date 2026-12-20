@@ -34,6 +34,7 @@ pub struct Look {
     pub antialias: bool,
     pub pixel: u32,
     pub text_grid: f32,
+    pub text_family: Option<&'static str>,
 }
 
 impl Default for Look {
@@ -47,6 +48,7 @@ impl Default for Look {
             antialias: true,
             pixel: 1,
             text_grid: 0.0,
+            text_family: None,
         }
     }
 }
@@ -81,13 +83,30 @@ pub fn duration(value: f64) -> f64 {
     value * look().motion.speed
 }
 
-pub fn text_size(size: f32) -> f32 {
+fn grid_family(look: &Look, family: &str) -> bool {
+    look.text_family.is_none_or(|grid| grid == family)
+}
+
+pub fn text_size(size: f32, family: &str) -> f32 {
     let look = look();
-    if look.text_grid <= 0.0 || size <= 0.0 {
+    if look.text_grid <= 0.0 || size <= 0.0 || !grid_family(&look, family) {
         return size;
     }
     let grid = look.text_grid * look.pixel as f32 / crate::widgets::ui_scale().max(0.01);
     ((size / grid).round().max(1.0)) * grid
+}
+
+pub fn single_weight(family: &str) -> bool {
+    look().text_family.is_some_and(|grid| grid == family)
+}
+
+pub fn crisp_threshold(family: &str) -> u8 {
+    let look = look();
+    if look.text_family.is_some_and(|grid| grid == family) {
+        96
+    } else {
+        40
+    }
 }
 
 #[cfg(test)]
@@ -98,7 +117,7 @@ mod tests {
     fn default_look_changes_nothing() {
         set_look(Look::default());
         assert_eq!(duration(220.0), 220.0);
-        assert_eq!(text_size(13.0), 13.0);
+        assert_eq!(text_size(13.0, "any"), 13.0);
     }
 
     #[test]
@@ -106,12 +125,16 @@ mod tests {
         set_look(Look {
             pixel: 2,
             text_grid: 8.0,
+            text_family: Some("pixel"),
             ..Look::default()
         });
         crate::widgets::set_ui_scale(2.0);
-        assert_eq!(text_size(13.0), 16.0);
-        assert_eq!(text_size(5.0), 8.0);
-        assert_eq!(text_size(30.0), 32.0);
+        assert_eq!(text_size(13.0, "pixel"), 16.0);
+        assert_eq!(text_size(5.0, "pixel"), 8.0);
+        assert_eq!(text_size(30.0, "pixel"), 32.0);
+        assert_eq!(text_size(13.0, "icons"), 13.0);
+        assert_eq!(crisp_threshold("pixel"), 96);
+        assert_eq!(crisp_threshold("icons"), 40);
         crate::widgets::set_ui_scale(1.22);
         set_look(Look::default());
     }

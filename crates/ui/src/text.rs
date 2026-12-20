@@ -158,7 +158,7 @@ impl TextEngine {
         let max_size = spec
             .spans
             .iter()
-            .map(|span| crate::look::text_size(span.size))
+            .map(|span| crate::look::text_size(span.size, &span.family))
             .fold(1.0, f32::max)
             * scale;
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(max_size, max_size));
@@ -178,10 +178,15 @@ impl TextEngine {
         let default_family = spec.spans.first().map_or("", |span| span.family.as_str());
         let default = Attrs::new().family(Family::Name(default_family));
         let spans = spec.spans.iter().enumerate().map(|(index, span)| {
-            let size = crate::look::text_size(span.size) * scale;
+            let size = crate::look::text_size(span.size, &span.family) * scale;
+            let weight = if crate::look::single_weight(&span.family) {
+                Weight::Normal.fontdb()
+            } else {
+                span.weight.fontdb()
+            };
             let mut attrs = Attrs::new()
                 .family(Family::Name(&span.family))
-                .weight(span.weight.fontdb())
+                .weight(weight)
                 .letter_spacing(if span.size > 0.0 {
                     span.letter_spacing / span.size
                 } else {
@@ -298,7 +303,7 @@ impl TextEngine {
         let max_size = spec
             .spans
             .iter()
-            .map(|span| crate::look::text_size(span.size))
+            .map(|span| crate::look::text_size(span.size, &span.family))
             .fold(1.0, f32::max)
             * scale;
         let pad = (max_size * 0.4).ceil() as i32 + 2;
@@ -324,14 +329,20 @@ impl TextEngine {
                     continue;
                 }
                 let span = spec.spans.get(glyph.metadata);
+                let threshold = crisp.then(|| {
+                    span.map_or(ICON_THRESHOLD, |span| {
+                        crate::look::crisp_threshold(&span.family)
+                    })
+                });
                 let color = span.and_then(|span| span.color).map_or(base, |color| {
                     let mut rgba = color.to_rgba8();
                     rgba[3] = mul(rgba[3], base[3]);
                     rgba
                 });
                 if span.is_some_and(|span| span.underline) {
-                    let size =
-                        span.map_or(max_size, |span| crate::look::text_size(span.size) * scale);
+                    let size = span.map_or(max_size, |span| {
+                        crate::look::text_size(span.size, &span.family) * scale
+                    });
                     let thickness = (size / 14.0).max(1.0).round() as i32;
                     let y0 = (baseline + size * 0.1).round() as i32;
                     let x0 = (origin + glyph.x).floor() as i32;
@@ -364,12 +375,13 @@ impl TextEngine {
                         }
                         let src = match image.content {
                             SwashContent::Mask => {
-                                let coverage = sharpen(image.data[(gy * gw + gx) as usize], crisp);
+                                let coverage =
+                                    sharpen(image.data[(gy * gw + gx) as usize], threshold);
                                 [color[0], color[1], color[2], mul(coverage, color[3])]
                             }
                             SwashContent::SubpixelMask => {
                                 let i = ((gy * gw + gx) * 4) as usize;
-                                let coverage = sharpen(image.data[i + 1], crisp);
+                                let coverage = sharpen(image.data[i + 1], threshold);
                                 [color[0], color[1], color[2], mul(coverage, color[3])]
                             }
                             SwashContent::Color => {
@@ -411,13 +423,13 @@ fn hanging_space(run: &cosmic_text::LayoutRun<'_>, previous_line: Option<usize>)
     shift
 }
 
-fn sharpen(coverage: u8, crisp: bool) -> u8 {
-    if !crisp {
-        coverage
-    } else if coverage >= 96 {
-        255
-    } else {
-        0
+const ICON_THRESHOLD: u8 = 40;
+
+fn sharpen(coverage: u8, threshold: Option<u8>) -> u8 {
+    match threshold {
+        None => coverage,
+        Some(threshold) if coverage >= threshold => 255,
+        Some(_) => 0,
     }
 }
 
