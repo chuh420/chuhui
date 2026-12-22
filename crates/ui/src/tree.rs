@@ -165,6 +165,7 @@ pub struct PathPaint {
     pub width: f32,
     pub fill: Color,
     pub fill_to: Option<f32>,
+    pub closed: bool,
 }
 
 #[derive(Default)]
@@ -522,6 +523,11 @@ impl Tree {
     }
 
     pub fn set_cascade(&mut self, id: NodeId, cascade: f32) {
+        let cascade = if crate::look::look().motion.cascade {
+            cascade
+        } else {
+            1.0
+        };
         self.update(id, |node| {
             let changed = node.cascade != cascade;
             node.cascade = cascade;

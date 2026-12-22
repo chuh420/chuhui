@@ -116,6 +116,8 @@ pub struct ChipStyle {
     pub family: &'static str,
     pub hover: Color,
     pub rest: Color,
+    pub border: Color,
+    pub selected: Option<Color>,
 }
 
 const LEAD_GAP: f32 = 5.0;
@@ -127,6 +129,7 @@ pub struct Chip {
     family: &'static str,
     hover_color: Color,
     rest_color: Color,
+    selected_fill: Option<Color>,
     label: String,
     pub compact: bool,
     font_size: f32,
@@ -179,6 +182,8 @@ impl Chip {
                 height,
                 RectPaint {
                     radius: if compact { 6.0 } else { 10.0 },
+                    border_color: style.border,
+                    border_width: if style.border.a > 0.0 { 1.0 } else { 0.0 },
                     ..RectPaint::default()
                 },
             ),
@@ -208,6 +213,7 @@ impl Chip {
             family: style.family,
             hover_color: style.hover,
             rest_color: style.rest,
+            selected_fill: style.selected,
             label: label.to_string(),
             compact,
             font_size,
@@ -322,10 +328,23 @@ impl Chip {
                 self.icon_size,
                 self.supplementary,
             ),
-            color: self.ink.value(),
+            color: self.text_color(),
             elide_width: None,
             wrap_width: None,
             max_lines: None,
+        }
+    }
+
+    fn inverted(&self) -> Option<Color> {
+        self.selected_fill
+            .filter(|_| self.selected && self.color_override.is_none())
+    }
+
+    fn text_color(&self) -> Color {
+        if self.inverted().is_some() {
+            self.rest_color
+        } else {
+            self.ink.value()
         }
     }
 
@@ -421,23 +440,33 @@ impl Chip {
     pub fn sync(&mut self, now: Millis, input: &Input) {
         self.ripple.sync(input);
         let hovered = input.contains_mouse(self.area);
-        let color = self.color_override.unwrap_or(if self.selected || hovered {
-            self.hover_color
-        } else {
-            self.rest_color
-        });
+        let color =
+            self.color_override
+                .or(self.inverted())
+                .unwrap_or(if self.selected || hovered {
+                    self.hover_color
+                } else {
+                    self.rest_color
+                });
         self.color.set_target(now, color);
-        let scale = if input.pressed(self.area) { 0.94 } else { 1.0 };
+        let scale = if input.pressed(self.area) && crate::look::look().motion.press {
+            0.94
+        } else {
+            1.0
+        };
         self.scale.set_target(now, scale);
     }
 
     pub fn jump_color(&mut self, input: &Input) {
         let hovered = input.contains_mouse(self.area);
-        let color = self.color_override.unwrap_or(if self.selected || hovered {
-            self.hover_color
-        } else {
-            self.rest_color
-        });
+        let color =
+            self.color_override
+                .or(self.inverted())
+                .unwrap_or(if self.selected || hovered {
+                    self.hover_color
+                } else {
+                    self.rest_color
+                });
         self.color.jump(color);
     }
 
@@ -445,7 +474,7 @@ impl Chip {
         let mut running = self.ink.tick(now);
         running |= self.color.tick(now);
         running |= self.scale.tick(now);
-        if std::mem::take(&mut self.pending_pop) {
+        if std::mem::take(&mut self.pending_pop) && crate::look::look().motion.press {
             self.pop.start(now, 0.6, 1.0);
         }
         self.placed = true;
@@ -587,6 +616,15 @@ pub struct Slider {
 
 const SLIDER_PADDING: f32 = 7.0;
 const TRACK: f32 = 8.0;
+const SLIM_TRACK: f32 = 2.0;
+
+fn slider_padding() -> f32 {
+    if crate::look::look().slim {
+        0.0
+    } else {
+        SLIDER_PADDING
+    }
+}
 const THICK_RADIUS: f32 = 11.0;
 const THICK_MIN: f32 = THICK_RADIUS * 2.0;
 
@@ -700,7 +738,7 @@ impl Slider {
     }
 
     fn available(&self) -> f32 {
-        self.width - SLIDER_PADDING * 2.0
+        self.width - slider_padding() * 2.0
     }
 
     fn position(&self) -> f32 {
@@ -724,7 +762,7 @@ impl Slider {
         if available <= 0.0 {
             return 0.0;
         }
-        ((x - SLIDER_PADDING - handle / 2.0) / available).clamp(0.0, 1.0) as f64
+        ((x - slider_padding() - handle / 2.0) / available).clamp(0.0, 1.0) as f64
     }
 
     fn local_x(&self, tree: &Tree, x: f32, y: f32) -> Option<f32> {
@@ -806,7 +844,11 @@ impl Slider {
         }
         let pressed = input.pressed(self.area);
         let hovered = input.contains_mouse(self.area);
-        let size = if pressed {
+        let slim = crate::look::look().slim;
+        let track = if slim { SLIM_TRACK } else { TRACK };
+        let size = if slim {
+            if pressed || hovered { 14.0 } else { 12.0 }
+        } else if pressed {
             18.0
         } else if hovered {
             16.0
@@ -830,7 +872,8 @@ impl Slider {
         let position = self.position();
         let size = self.size.value();
         let fill_target = available * position;
-        let x_target = SLIDER_PADDING + position * (available - 14.0) - (size - 14.0) / 2.0;
+        let base = if slim { 12.0 } else { 14.0 };
+        let x_target = slider_padding() + position * (available - base) - (size - base) / 2.0;
         if pressed {
             self.fill_width.jump(fill_target);
             self.handle_x.jump(x_target);
@@ -840,9 +883,13 @@ impl Slider {
         }
         running |= self.fill_width.tick(now);
         running |= self.handle_x.tick(now);
-        tree.set_pos(self.track, SLIDER_PADDING, (self.height - TRACK) / 2.0);
-        tree.set_size(self.track, available, TRACK);
-        tree.set_size(self.fill, self.fill_width.value(), TRACK);
+        tree.set_pos(
+            self.track,
+            slider_padding(),
+            ((self.height - track) / 2.0).round(),
+        );
+        tree.set_size(self.track, available, track);
+        tree.set_size(self.fill, self.fill_width.value(), track);
         let color = self.fill_color.value();
         tree.set_fill(self.fill, color);
         tree.set_pos(
@@ -877,8 +924,9 @@ impl Slider {
         let size = self.size.target();
         self.size.jump(size);
         self.fill_width.jump(available * position);
+        let base = if crate::look::look().slim { 12.0 } else { 14.0 };
         self.handle_x
-            .jump(SLIDER_PADDING + position * (available - 14.0) - (size - 14.0) / 2.0);
+            .jump(slider_padding() + position * (available - base) - (size - base) / 2.0);
         self.fill_color.jump(self.accent);
         self.tick(tree, input, 0.0);
     }
@@ -1356,6 +1404,7 @@ impl Sparkline {
                 stroke: color,
                 width: 1.4,
                 fill: color.with_alpha(0.14),
+                closed: false,
                 fill_to: Some(height),
             }
         };
@@ -1370,6 +1419,7 @@ impl Sparkline {
                 width: 1.0,
                 fill: Color::TRANSPARENT,
                 fill_to: None,
+                closed: false,
             },
         );
         Self::set(

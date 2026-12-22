@@ -39,6 +39,7 @@ pub struct Canvas {
     scratch: Vec<u8>,
     pool: Vec<Vec<u8>>,
     shadows: ShadowCache,
+    post: Vec<u8>,
 }
 
 impl Canvas {
@@ -48,7 +49,18 @@ impl Canvas {
             scratch: Vec::new(),
             pool: Vec::new(),
             shadows: ShadowCache::default(),
+            post: Vec::new(),
         })
+    }
+
+    pub fn glitched(&mut self, glitch: &crate::glitch::Glitch) -> &[u8] {
+        let (width, height) = (self.width() as usize, self.height() as usize);
+        crate::glitch::apply(self.pixmap.data(), &mut self.post, width, height, glitch);
+        &self.post
+    }
+
+    pub fn release_post(&mut self) {
+        self.post = Vec::new();
     }
 
     pub fn width(&self) -> u32 {
@@ -533,6 +545,49 @@ fn draw_arc(
     draw(arc.sweep.clamp(-arc.span.abs(), arc.span.abs()), arc.color);
 }
 
+fn draw_polygon(
+    pixmap: &mut Pixmap,
+    path: &crate::PathPaint,
+    transform: Transform,
+    opacity: f32,
+    mask: Option<&Mask>,
+) {
+    let mut pb = PathBuilder::new();
+    for (index, (x, y)) in path.points.iter().enumerate() {
+        if index == 0 {
+            pb.move_to(*x, *y);
+        } else {
+            pb.line_to(*x, *y);
+        }
+    }
+    pb.close();
+    let Some(shape) = pb.finish() else {
+        return;
+    };
+    if !path.fill.is_transparent() {
+        fill(
+            pixmap,
+            &shape,
+            path.fill,
+            opacity,
+            FillRule::Winding,
+            transform,
+            mask,
+        );
+    }
+    if !path.stroke.is_transparent() && path.width > 0.0 {
+        let mut paint = SkPaint::default();
+        paint.set_color(path.stroke.to_skia(opacity));
+        paint.anti_alias = crate::look::look().antialias;
+        let stroke = tiny_skia::Stroke {
+            width: path.width,
+            line_join: tiny_skia::LineJoin::Miter,
+            ..tiny_skia::Stroke::default()
+        };
+        pixmap.stroke_path(&shape, &paint, &stroke, transform, mask);
+    }
+}
+
 fn draw_path(
     pixmap: &mut Pixmap,
     path: &crate::PathPaint,
@@ -541,6 +596,10 @@ fn draw_path(
     mask: Option<&Mask>,
 ) {
     if path.points.len() < 2 {
+        return;
+    }
+    if path.closed {
+        draw_polygon(pixmap, path, transform, opacity, mask);
         return;
     }
     let mut line = PathBuilder::new();
@@ -678,6 +737,19 @@ pub fn rounded_rect(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path>
         return None;
     }
     let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
+    let chamfer = crate::look::look().chamfer;
+    if chamfer > 0.0 && r > 0.0 {
+        let c = r.min(chamfer).round().max(1.0);
+        let mut pb = PathBuilder::new();
+        pb.move_to(x + c, y);
+        pb.line_to(x + w, y);
+        pb.line_to(x + w, y + h - c);
+        pb.line_to(x + w - c, y + h);
+        pb.line_to(x, y + h);
+        pb.line_to(x, y + c);
+        pb.close();
+        return pb.finish();
+    }
     if r <= 0.0 {
         return Some(PathBuilder::from_rect(tiny_skia::Rect::from_xywh(
             x, y, w, h,

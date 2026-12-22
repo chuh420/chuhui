@@ -12,6 +12,8 @@ pub struct Motion {
     pub speed: f64,
     pub overshoot: bool,
     pub steps: u32,
+    pub cascade: bool,
+    pub press: bool,
 }
 
 impl Default for Motion {
@@ -20,6 +22,8 @@ impl Default for Motion {
             speed: 1.0,
             overshoot: true,
             steps: 0,
+            cascade: true,
+            press: true,
         }
     }
 }
@@ -35,6 +39,9 @@ pub struct Look {
     pub pixel: u32,
     pub text_grid: f32,
     pub text_family: Option<&'static str>,
+    pub slim: bool,
+    pub chamfer: f32,
+    pub uppercase: bool,
 }
 
 impl Default for Look {
@@ -49,6 +56,9 @@ impl Default for Look {
             pixel: 1,
             text_grid: 0.0,
             text_family: None,
+            slim: false,
+            chamfer: 0.0,
+            uppercase: false,
         }
     }
 }
@@ -94,6 +104,23 @@ pub fn text_size(size: f32, family: &str) -> f32 {
     }
     let grid = look.text_grid * look.pixel as f32 / crate::widgets::ui_scale().max(0.01);
     ((size / grid).round().max(1.0)) * grid
+}
+
+pub fn uppercase(family: &str) -> bool {
+    let look = look();
+    look.uppercase && grid_family(&look, family)
+}
+
+pub fn upper(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(u), None) if u.len_utf8() == c.len_utf8() => Some(u),
+                _ => Some(c),
+            }
+        })
+        .collect()
 }
 
 pub fn single_weight(family: &str) -> bool {

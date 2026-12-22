@@ -175,6 +175,17 @@ impl TextEngine {
                 buffer.set_size(Some(width * scale), None);
             }
         }
+        let texts: Vec<std::borrow::Cow<str>> = spec
+            .spans
+            .iter()
+            .map(|span| {
+                if crate::look::uppercase(&span.family) {
+                    std::borrow::Cow::Owned(crate::look::upper(&span.text))
+                } else {
+                    std::borrow::Cow::Borrowed(span.text.as_str())
+                }
+            })
+            .collect();
         let default_family = spec.spans.first().map_or("", |span| span.family.as_str());
         let default = Attrs::new().family(Family::Name(default_family));
         let spans = spec.spans.iter().enumerate().map(|(index, span)| {
@@ -197,7 +208,7 @@ impl TextEngine {
             if span.italic {
                 attrs = attrs.style(fontdb::Style::Italic);
             }
-            (span.text.as_str(), attrs)
+            (texts[index].as_ref(), attrs)
         });
         buffer.set_rich_text(spans, &default, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.fonts, false);
