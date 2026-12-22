@@ -1,3 +1,4 @@
+mod capture;
 mod geometry;
 mod keyboard;
 mod pointer;
@@ -43,6 +44,7 @@ use wayland_protocols::{
 };
 
 pub use calloop_wayland_source::WaylandSource;
+pub use capture::{Capture, CaptureId};
 pub use geometry::{Damage, Rect};
 pub use keyboard::{KeyEvent, KeyRepeat, Modifiers, keys};
 pub use pointer::{CursorShape, MouseButton, PointerEvent, PointerKind};
@@ -81,6 +83,8 @@ pub enum Event {
     Pointer(PointerEvent),
     Key(KeyEvent),
     KeyboardFocus(Option<SurfaceId>),
+    Captured(CaptureId),
+    CaptureFailed(CaptureId),
 }
 
 #[derive(Debug)]
@@ -129,6 +133,12 @@ pub struct Platform {
     surfaces: HashMap<SurfaceId, Surface>,
     next_surface: u32,
     events: Vec<Event>,
+    screencopy: Option<
+        smithay_client_toolkit::reexports::protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
+    >,
+    captures: HashMap<CaptureId, capture::Pending>,
+    finished: HashMap<CaptureId, Capture>,
+    next_capture: u32,
 }
 
 impl Platform {
@@ -177,6 +187,13 @@ impl Platform {
                 None
             }
         };
+        let screencopy = match globals.bind(&qh, 1..=3, capture::ManagerData) {
+            Ok(manager) => Some(manager),
+            Err(err) => {
+                log::warn!("screencopy: {err}");
+                None
+            }
+        };
         let platform = Platform {
             registry_state: RegistryState::new(&globals),
             output_state: OutputState::new(&globals, &qh),
@@ -204,6 +221,10 @@ impl Platform {
             surfaces: HashMap::new(),
             next_surface: 0,
             events: Vec::new(),
+            screencopy,
+            captures: HashMap::new(),
+            finished: HashMap::new(),
+            next_capture: 0,
         };
         Ok((platform, WaylandSource::new(conn, queue)))
     }
