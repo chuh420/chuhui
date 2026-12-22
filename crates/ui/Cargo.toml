@@ -19,4 +19,5 @@ log.workspace = true
 workspace = true
 
 [dev-dependencies]
+calloop.workspace = true
 proptest.workspace = true

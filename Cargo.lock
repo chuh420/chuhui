@@ -122,6 +122,7 @@ dependencies = [
 name = "chuhui"
 version = "0.1.0"
 dependencies = [
+ "calloop",
  "chuhui-platform",
  "cosmic-text",
  "log",
