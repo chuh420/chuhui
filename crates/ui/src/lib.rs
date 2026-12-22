@@ -1,6 +1,7 @@
 pub mod anim;
 mod blit;
 mod color;
+pub mod glitch;
 pub mod image;
 pub mod input;
 pub mod layout;
@@ -14,6 +15,7 @@ mod tree;
 pub mod widgets;
 
 pub use color::Color;
+pub use glitch::Glitch;
 pub use image::render_svg_into;
 pub use look::{Look, Motion, ShadowStyle, look, set_look};
 pub use render::{Canvas, corner, corners, rounded_rect, set_corners};
