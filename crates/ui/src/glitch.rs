@@ -8,6 +8,8 @@ pub struct Glitch {
     pub tint_a: [u8; 4],
     pub tint_b: [u8; 4],
     pub collapse: f32,
+    pub erase: f32,
+    pub erase_seed: u64,
 }
 
 impl Default for Glitch {
@@ -21,6 +23,8 @@ impl Default for Glitch {
             tint_a: [255, 0, 60, 255],
             tint_b: [0, 230, 255, 255],
             collapse: 0.0,
+            erase: 0.0,
+            erase_seed: 7,
         }
     }
 }
@@ -107,6 +111,20 @@ pub fn apply(src: &[u8], dst: &mut Vec<u8>, width: usize, height: usize, glitch:
         for y in y0..(y0 + tall).min(height) {
             shift[y] = dx;
             kind[y] = band;
+        }
+    }
+    let erase = glitch.erase.clamp(0.0, 1.0);
+    if erase > 0.0 {
+        let mut bands = Rng::new(glitch.erase_seed);
+        let mut y = 0;
+        while y < height {
+            let tall = bands.range(2, 28) as usize;
+            if bands.unit() < erase {
+                for row in kind.iter_mut().skip(y).take(tall) {
+                    *row = 1;
+                }
+            }
+            y += tall;
         }
     }
     let collapse = glitch.collapse.clamp(0.0, 1.0);
@@ -262,6 +280,35 @@ mod tests {
             );
             assert_eq!(dst.len(), 64 * 32 * 4);
         }
+    }
+
+    #[test]
+    fn full_erase_clears_everything() {
+        let src = vec![200u8; 16 * 64 * 4];
+        let mut dst = Vec::new();
+        apply(
+            &src,
+            &mut dst,
+            16,
+            64,
+            &Glitch {
+                erase: 1.0,
+                ..Glitch::default()
+            },
+        );
+        assert!(dst.iter().all(|byte| *byte == 0));
+        apply(
+            &src,
+            &mut dst,
+            16,
+            64,
+            &Glitch {
+                erase: 0.5,
+                ..Glitch::default()
+            },
+        );
+        let kept = dst.chunks(16 * 4).filter(|row| row[3] != 0).count();
+        assert!(kept > 0 && kept < 64, "{kept}");
     }
 
     #[test]
